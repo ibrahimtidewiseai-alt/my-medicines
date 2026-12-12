@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f6f62">
+  <title>My Medicines</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Today</h1>
+    <p id="subtitle" class="sub"></p>
+  </header>
+
+  <main id="view" aria-live="polite"></main>
+
+  <nav class="tabs" aria-label="Sections">
+    <button data-tab="today" class="active"><span aria-hidden="true">☀️</span>Today</button>
+    <button data-tab="meds"><span aria-hidden="true">💊</span>Medicines</button>
+    <button data-tab="diary"><span aria-hidden="true">📓</span>Diary</button>
+    <button data-tab="stock"><span aria-hidden="true">📦</span>Stock</button>
+    <button data-tab="more"><span aria-hidden="true">⚙️</span>More</button>
+  </nav>
+
+  <dialog id="medDialog">
+    <form id="medForm" method="dialog">
+      <h2 id="medFormTitle">Add medicine</h2>
+
+      <label>Name
+        <input name="name" required placeholder="e.g. Letrozole" autocomplete="off">
+      </label>
+
+      <div class="row">
+        <label>Dose
+          <input name="dose" placeholder="e.g. 1 tablet, 2.5 mg" autocomplete="off">
+        </label>
+        <label>Time
+          <input name="time" type="time" value="09:00" required>
+        </label>
+      </div>
+
+      <fieldset>
+        <legend>How often?</legend>
+        <label class="choice"><input type="radio" name="type" value="daily" checked> Every day</label>
+        <label class="choice"><input type="radio" name="type" value="cycle"> Once a week, in cycles (e.g. 3 weeks on, 1 week off)</label>
+        <label class="choice"><input type="radio" name="type" value="months"> Every few months (e.g. injection every 6 months)</label>
+      </fieldset>
+
+      <div class="when-cycle row">
+        <label>Weeks on
+          <input name="onWeeks" type="number" min="1" max="12" value="3">
+        </label>
+        <label>Weeks off
+          <input name="offWeeks" type="number" min="0" max="12" value="1">
+        </label>
+      </div>
+      <div class="when-months">
+        <label>Every how many months?
+          <input name="months" type="number" min="1" max="24" value="6">
+        </label>
+      </div>
+
+      <label><span id="startLabel">Start date</span>
+        <input name="start" type="date" required>
+      </label>
+      <p class="hint" id="startHint"></p>
+
+      <h3>Stock</h3>
+      <div class="row">
+        <label>Used per dose
+          <input name="perDose" type="number" min="0" step="any" value="1">
+        </label>
+        <label>Unit
+          <input name="unit" placeholder="tablets" value="tablets" autocomplete="off">
+        </label>
+      </div>
+      <div class="row">
+        <label>On hand now
+          <input name="stock" type="number" min="0" step="any" value="0">
+        </label>
+        <label>Order how many days ahead?
+          <input name="leadDays" type="number" min="0" max="120" value="10">
+        </label>
+      </div>
+
+      <label>Notes
+        <textarea name="notes" rows="2" placeholder="e.g. take with food, pharmacy phone…"></textarea>
+      </label>
+
+      <div class="actions">
+        <button type="button" class="danger" id="deleteMed" hidden>Delete</button>
+        <span class="spacer"></span>
+        <button type="button" class="ghost" id="cancelMed">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="qtyDialog">
+    <form id="qtyForm" method="dialog">
+      <h2 id="qtyTitle">Received an order</h2>
+      <p class="hint" id="qtyHint"></p>
+      <label><span id="qtyLabel">How many arrived?</span>
+        <input name="qty" type="number" min="0" step="any" required inputmode="decimal">
+      </label>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="ghost" id="cancelQty">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
