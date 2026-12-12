@@ -218,11 +218,11 @@ let tab = 'today';
 
 function render() {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  const titles = { today: 'Today', meds: 'Medicines', diary: 'Health diary', stock: 'Stock & orders', more: 'More' };
+  const titles = { today: 'Today', meds: 'Medicines', diary: 'Calendar', stock: 'Stock & orders', more: 'More' };
   document.getElementById('title').textContent = titles[tab];
   document.getElementById('subtitle').textContent =
     tab === 'today' ? fmtDate(todayDs(), { weekday: 'long', day: 'numeric', month: 'long' }) : '';
-  view.innerHTML = { today: renderToday, meds: renderMeds, diary: renderDiary, stock: renderStock, more: renderMore }[tab]();
+  view.innerHTML = { today: renderToday, meds: renderMeds, diary: renderCalendar, stock: renderStock, more: renderMore }[tab]();
 }
 
 function emptyState() {
@@ -445,35 +445,111 @@ function cleanDiary(ds) {
   if (e && e.mood == null && !e.symptoms.length && !e.note) delete state.diary[ds];
 }
 
-function renderDiary() {
+// ---------- calendar ----------
+let calMonth = todayDs().slice(0, 7); // "YYYY-MM" shown
+let calDay = todayDs();               // selected day
+
+/** all = every dose taken, some = partly, none = nothing taken, pending = today not done yet. */
+function dayStatus(ds) {
   const today = todayDs();
-  const e = state.diary?.[today] || { mood: null, symptoms: [], note: '' };
-  let html = `<h2 class="section">How are you feeling today?</h2><div class="card">
+  if (ds > today) {
+    const planned = state.meds.filter((m) => isDue(m, ds, true)).length;
+    return { kind: planned ? 'planned' : '', planned };
+  }
+  const d = dayDoses(ds);
+  if (!d.due) return { kind: '', ...d };
+  if (d.taken === d.due) return { kind: 'all', ...d };
+  if (ds === today) return { kind: d.taken ? 'pending some' : 'pending', ...d };
+  return { kind: d.taken || d.skipped ? 'some' : 'none', ...d };
+}
+
+function dayMarkers(ds) {
+  let out = '';
+  for (const m of state.meds) {
+    const s = m.schedule;
+    if (s.type === 'months' && isDue(m, ds)) out += '💉';
+    if (s.type === 'dailyCycle' && s.needsTest) {
+      const st = cycleStartFor(m, ds);
+      if (st && daysBetween(st, ds) === s.onWeeks * 7) out += '🩸';
+    }
+  }
+  return out;
+}
+
+function renderCalendar() {
+  const today = todayDs();
+  const [y, mo] = calMonth.split('-').map(Number);
+  const first = `${calMonth}-01`;
+  const daysInMonth = new Date(y, mo, 0).getDate();
+  const lead = (fromDs(first).getDay() + 6) % 7; // Monday first
+  const weekdays = [...Array(7)].map((_, i) => fromDs(addDays('2024-01-01', i)).toLocaleDateString(undefined, { weekday: 'narrow' }));
+
+  let taken = 0, due = 0;
+  let cells = '<div class="cal-blank"></div>'.repeat(lead);
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${calMonth}-${pad(d)}`;
+    const st = dayStatus(ds);
+    if (ds <= today && ds !== today) { taken += st.taken || 0; due += st.due || 0; }
+    else if (ds === today) { taken += st.taken || 0; due += st.taken + (st.skipped || 0) || 0; }
+    const mark = st.kind.startsWith('all') ? '✓' : st.kind === 'none' ? '✕' : '';
+    const label = `${fmtDate(ds, { weekday: 'long', day: 'numeric', month: 'long' })}: ` +
+      (st.kind === 'all' ? 'all taken' : st.kind === 'none' ? 'not taken' : st.kind === 'some' ? 'some taken'
+        : st.kind.startsWith('pending') ? `${st.taken} of ${st.due} taken` : st.kind === 'planned' ? `${st.planned} planned` : 'nothing due');
+    cells += `<button class="cal-day ${st.kind} ${ds === today ? 'today' : ''} ${ds === calDay ? 'sel' : ''}" data-act="calDay" data-ds="${ds}" aria-label="${label}">
+      <span class="n">${d}</span><span class="m">${mark}${dayMarkers(ds)}</span></button>`;
+  }
+  const monthName = fromDs(first).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const pct = due ? Math.round((taken / due) * 100) : null;
+
+  let html = `<div class="card cal">
+    <div class="cal-head">
+      <button class="ghost small" data-act="calPrev" aria-label="Previous month">‹</button>
+      <strong>${monthName}</strong>
+      <button class="ghost small" data-act="calNext" aria-label="Next month">›</button>
+    </div>
+    <div class="cal-grid">${weekdays.map((w) => `<div class="cal-wd">${w}</div>`).join('')}${cells}</div>
+    <div class="cal-legend"><span><i class="lg all"></i>All taken</span><span><i class="lg some"></i>Some</span><span><i class="lg none"></i>Missed</span><span>💉 injection · 🩸 blood test</span></div>
+    ${pct == null ? '' : `<p class="hint" style="margin:8px 0 0">This month: <b>${taken} of ${due}</b> doses taken (${pct}%)</p>`}
+    ${calMonth !== today.slice(0, 7) || calDay !== today ? `<button class="small" style="margin-top:8px" data-act="calToday">Back to today</button>` : ''}
+  </div>`;
+
+  html += renderDayDetail(calDay);
+  html += `<button class="primary block" style="margin-top:14px" data-act="report">📄 Report for the doctor</button>`;
+  return html;
+}
+
+function renderDayDetail(ds) {
+  const today = todayDs();
+  const title = ds === today ? 'Today' : fmtDate(ds, { weekday: 'long', day: 'numeric', month: 'long' });
+  let html = `<h2 class="section">${title}</h2>`;
+  if (ds > today) {
+    const planned = state.meds.filter((m) => isDue(m, ds, true));
+    html += planned.length ? `<div class="card">${planned.map((m) => {
+      const gated = m.schedule.type === 'dailyCycle' && m.schedule.needsTest && !isDue(m, ds);
+      return `<div class="upcoming"><span>${esc(m.name)}<br><span class="meta">${esc(amountText(m, ds))}${gated ? ' · if blood results are OK' : ''}</span></span><span class="when">${fmtTime(m.time)}</span></div>`;
+    }).join('')}</div>` : `<div class="card"><span class="meta">Nothing planned.</span></div>`;
+    return html;
+  }
+  const meds = [...state.meds].sort((a, b) => a.time.localeCompare(b.time))
+    .filter((m) => ds >= (m.createdOn || m.schedule.start) && isDue(m, ds));
+  html += meds.length ? meds.map((m) => (m.skipped || {})[ds] && !isTaken(m, ds)
+    ? `<div class="card dose"><div class="info"><div class="name">${esc(m.name)}</div><div class="meta">Skipped</div></div>
+        <button class="ghost small" data-act="unskip" data-id="${m.id}" data-ds="${ds}">Undo</button></div>`
+    : doseCard(m, ds, { missed: ds < today })).join('')
+    : `<div class="card"><span class="meta">No medicines due${dayMarkers(ds).includes('🩸') ? ' — blood test week' : ''}.</span></div>`;
+
+  // Diary for that day
+  const e = state.diary?.[ds] || { mood: null, symptoms: [], note: '' };
+  html += `<h2 class="section">${ds === today ? 'How are you feeling today?' : 'How did you feel?'}</h2><div class="card">
     <div class="moods" role="group" aria-label="Mood">${MOODS.map((m, i) =>
       `<button class="mood ${e.mood === i ? 'on' : ''}" data-act="mood" data-v="${i}" aria-pressed="${e.mood === i}" aria-label="${MOOD_WORDS[i]}">${m}</button>`).join('')}</div>
-    <p class="hint" style="margin-top:12px">Any side effects today? Tap all that apply.</p>
+    <p class="hint" style="margin-top:12px">Side effects? Tap all that apply.</p>
     <div class="chips">${SYMPTOMS.map((sy) =>
       `<button class="chip ${e.symptoms.includes(sy) ? 'on' : ''}" data-act="symptom" data-v="${esc(sy)}" aria-pressed="${e.symptoms.includes(sy)}">${esc(sy)}</button>`).join('')}</div>
     <label>Notes for the doctor
       <textarea id="diaryNote" rows="3" placeholder="e.g. temperature 37.9 in the evening, nausea after dinner…">${esc(e.note)}</textarea>
     </label></div>`;
-
-  html += `<button class="primary block" data-act="report">📄 Report for the doctor</button>`;
-
-  html += `<h2 class="section">Last 14 days</h2><div class="card">`;
-  for (let i = 0; i < 14; i++) {
-    const ds = addDays(today, -i);
-    const d = dayDoses(ds);
-    const de = state.diary?.[ds];
-    const doses = d.due ? `${d.taken}/${d.due} doses` : 'no doses';
-    const pill = !d.due ? '' : d.taken === d.due ? 'ok' : i === 0 ? '' : 'warn';
-    html += `<div class="upcoming"><span><b>${i === 0 ? 'Today' : fmtDate(ds)}</b>
-      ${de?.mood != null ? ` ${MOODS[de.mood]}` : ''}
-      ${de?.symptoms?.length ? `<br><span class="meta">${de.symptoms.map(esc).join(', ')}</span>` : ''}
-      ${de?.note ? `<br><span class="meta">“${esc(de.note)}”</span>` : ''}</span>
-      <span class="when"><span class="pill ${pill}">${doses}</span></span></div>`;
-  }
-  return html + '</div>';
+  return html;
 }
 
 function openReport() {
@@ -858,19 +934,32 @@ view.addEventListener('click', (e) => {
       download('medicine-reminders.ics', buildIcs(), 'text/calendar');
       return toast('Calendar file downloaded');
     case 'mood': {
-      const e = diaryEntry(todayDs());
+      const e = diaryEntry(calDay);
       const v = Number(b.dataset.v);
       e.mood = e.mood === v ? null : v;
-      cleanDiary(todayDs()); save(); return render();
+      cleanDiary(calDay); save(); return render();
     }
     case 'symptom': {
-      const e = diaryEntry(todayDs());
+      const e = diaryEntry(calDay);
       const v = b.dataset.v;
       e.symptoms = e.symptoms.includes(v) ? e.symptoms.filter((x) => x !== v) : [...e.symptoms, v];
-      cleanDiary(todayDs()); save(); return render();
+      cleanDiary(calDay); save(); return render();
     }
     case 'report': return openReport();
     case 'startCycle': return openStartCycle(med);
+    case 'calDay': calDay = b.dataset.ds; return render();
+    case 'calPrev': case 'calNext': {
+      const [yy, mm] = calMonth.split('-').map(Number);
+      const d = new Date(yy, mm - 1 + (b.dataset.act === 'calNext' ? 1 : -1), 1);
+      calMonth = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+      return render();
+    }
+    case 'calToday': calMonth = todayDs().slice(0, 7); calDay = todayDs(); return render();
+    case 'unskip': {
+      const sk = { ...(med.skipped || {}) };
+      delete sk[b.dataset.ds];
+      med.skipped = sk; save(); return render();
+    }
     case 'export': return exportBackup();
     case 'import': return importBackup();
   }
@@ -879,8 +968,8 @@ view.addEventListener('click', (e) => {
 // Diary note saves as she types.
 view.addEventListener('input', (e) => {
   if (e.target.id !== 'diaryNote') return;
-  diaryEntry(todayDs()).note = e.target.value.trim();
-  cleanDiary(todayDs());
+  diaryEntry(calDay).note = e.target.value.trim();
+  cleanDiary(calDay);
   save();
 });
 

@@ -9,7 +9,7 @@ A small web app for Android (works on any phone) to:
 - track **stock**: taking a dose subtracts it; "Order arrived" adds to it
 - show **when stock runs out** and the **order-by date** (run-out minus "order ahead" days)
 - create **Google Calendar reminders** (a `.ics` file) so her phone alerts her even when the app is closed
-- keep a **health diary**: mood, side effects and notes each day
+- **calendar**: each day is marked green (all taken), amber (some) or red (missed); tap a day to mark doses or add mood, side effects and notes. 💉 and 🩸 mark injection and blood-test days
 - make a **report for the doctor** (last 30 days: doses taken, side effects, notes), which can be printed or saved as PDF
 - **back up / restore** everything to a file
 
