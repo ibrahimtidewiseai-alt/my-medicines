@@ -53,9 +53,47 @@ const logKey = (medId, ds) => `${medId}|${ds}`;
 const isTaken = (med, ds) => Boolean(state.log[logKey(med.id, ds)]);
 
 // ---------- schedule ----------
-function isDue(med, ds) {
+const cycleLen = (s) => (s.onWeeks + s.offWeeks) * 7;
+const cycleStarts = (s) => (s.cycleStarts?.length ? s.cycleStarts : [s.start]);
+
+/** Start date of the daily cycle that covers `ds`.
+    With a blood-test check, a new cycle only begins when she confirms it.
+    `project` assumes future cycles start on time (for stock planning). */
+function cycleStartFor(med, ds, project = false) {
+  const s = med.schedule;
+  const starts = cycleStarts(s);
+  let st = null;
+  for (const c of starts) if (c <= ds) st = c;
+  if (!st) return null;
+  const len = cycleLen(s);
+  if (!s.needsTest) return addDays(st, Math.floor(daysBetween(st, ds) / len) * len);
+  if (project && st === starts[starts.length - 1]) {
+    let next = addDays(st, len);
+    if (next < todayDs()) next = todayDs();
+    while (next <= ds) { st = next; next = addDays(next, len); }
+  }
+  return st;
+}
+
+/** Where a daily-cycle medicine is today: taking, resting, or waiting for test results. */
+function cycleStatus(med, ds = todayDs()) {
+  const s = med.schedule;
+  const st = cycleStartFor(med, ds);
+  if (!st) return { phase: 'notStarted', next: cycleStarts(s)[0] };
+  const d = daysBetween(st, ds);
+  const onDays = s.onWeeks * 7;
+  if (d < onDays) return { phase: 'on', day: d + 1, of: onDays, start: st };
+  if (d < cycleLen(s)) return { phase: 'rest', restEnds: addDays(st, cycleLen(s) - 1), next: addDays(st, cycleLen(s)), start: st };
+  return { phase: 'waiting', since: addDays(st, cycleLen(s)), start: st };
+}
+
+function isDue(med, ds, project = false) {
   const s = med.schedule;
   const d = daysBetween(s.start, ds);
+  if (s.type === 'dailyCycle') {
+    const st = cycleStartFor(med, ds, project);
+    return Boolean(st) && daysBetween(st, ds) < s.onWeeks * 7;
+  }
   if (d < 0) return false;
   if (s.type === 'daily') return true;
   if (s.type === 'cycle') {
@@ -71,8 +109,23 @@ function isDue(med, ds) {
   return false;
 }
 
+/** How much to take on a day: alternating amounts (e.g. 1, 2, 1, 2…) or the same each time. */
+function doseAmount(med, ds) {
+  const pat = med.pattern || [];
+  if (pat.length < 2) return Number(med.perDose) || 0;
+  const base = med.schedule.type === 'dailyCycle' ? cycleStartFor(med, ds, true) || med.schedule.start : med.schedule.start;
+  const i = ((daysBetween(base, ds) % pat.length) + pat.length) % pat.length;
+  return pat[i];
+}
+function amountText(med, ds) {
+  const n = round(doseAmount(med, ds));
+  let unit = med.unit || '';
+  if (n === 1 && /[^s]s$/i.test(unit)) unit = unit.slice(0, -1); // 1 tablet, 2 tablets
+  return `${n} ${unit}`.trim();
+}
+
 /** Due dates from `fromDsInc` (inclusive), up to `limit` dates within `horizonDays`. */
-function dueDates(med, fromDsInc, limit = 1, horizonDays = 800) {
+function dueDates(med, fromDsInc, limit = 1, horizonDays = 800, project = false) {
   const out = [];
   const s = med.schedule;
   if (s.type === 'months') {
@@ -85,9 +138,10 @@ function dueDates(med, fromDsInc, limit = 1, horizonDays = 800) {
     }
     return out;
   }
-  let ds = fromDsInc < s.start ? s.start : fromDsInc;
+  const first = s.type === 'dailyCycle' ? cycleStarts(s)[0] : s.start;
+  let ds = fromDsInc < first ? first : fromDsInc;
   for (let i = 0; i <= horizonDays && out.length < limit; i++, ds = addDays(ds, 1)) {
-    if (isDue(med, ds)) out.push(ds);
+    if (isDue(med, ds, project)) out.push(ds);
   }
   return out;
 }
@@ -95,7 +149,12 @@ function dueDates(med, fromDsInc, limit = 1, horizonDays = 800) {
 function scheduleText(med) {
   const s = med.schedule;
   const at = fmtTime(med.time);
-  if (s.type === 'daily') return `Every day at ${at}`;
+  const alt = (med.pattern || []).length > 1 ? ` · ${med.pattern.join(', ')} ${med.unit} on alternate days` : '';
+  if (s.type === 'daily') return `Every day at ${at}${alt}`;
+  if (s.type === 'dailyCycle') {
+    return `Every day at ${at} — ${s.onWeeks} week${s.onWeeks > 1 ? 's' : ''} on, ${s.offWeeks} week${s.offWeeks === 1 ? '' : 's'} rest${alt}` +
+      (s.needsTest ? ` · ${s.testName || 'blood test'} before each new cycle` : '');
+  }
   if (s.type === 'cycle') {
     const wd = fmtDate(s.start, { weekday: 'long' });
     return s.offWeeks
@@ -109,20 +168,24 @@ function scheduleText(med) {
 /** When will stock run out, and by when must it be ordered? */
 function forecast(med) {
   const today = todayDs();
-  const per = Number(med.perDose) || 0;
   const res = { runOut: null, orderBy: null, dosesLeft: Infinity, level: 'ok' };
-  if (per <= 0) return res;
-  res.dosesLeft = Math.floor((med.stock + 1e-9) / per);
-  // Next dose not yet taken, from today on.
-  const upcoming = dueDates(med, today, res.dosesLeft + 2, 1500)
-    .filter((ds) => !(ds === today && isTaken(med, ds)));
-  // The first due date that stock can't cover.
-  const firstUncovered = upcoming[res.dosesLeft];
-  if (firstUncovered) {
-    res.runOut = firstUncovered;
-    res.orderBy = addDays(firstUncovered, -(Number(med.leadDays) || 0));
-    const untilOrder = daysBetween(today, res.orderBy);
-    res.level = untilOrder <= 0 ? 'bad' : untilOrder <= 7 ? 'warn' : 'ok';
+  if (!(Number(med.perDose) > 0) && !(med.pattern || []).some((n) => n > 0)) return res;
+  // Upcoming doses not yet taken (assuming future cycles start on time).
+  const upcoming = dueDates(med, today, 2000, 1500, true).filter((ds) => !(ds === today && isTaken(med, ds)));
+  let left = med.stock + 1e-9;
+  res.dosesLeft = 0;
+  for (const ds of upcoming) {
+    const need = doseAmount(med, ds);
+    if (need > left) {
+      // The first dose that stock can't cover.
+      res.runOut = ds;
+      res.orderBy = addDays(ds, -(Number(med.leadDays) || 0));
+      const untilOrder = daysBetween(today, res.orderBy);
+      res.level = untilOrder <= 0 ? 'bad' : untilOrder <= 7 ? 'warn' : 'ok';
+      return res;
+    }
+    left -= need;
+    res.dosesLeft++;
   }
   return res;
 }
@@ -132,7 +195,7 @@ function takeDose(medId, ds) {
   const med = state.meds.find((m) => m.id === medId);
   if (!med || isTaken(med, ds)) return;
   state.log[logKey(med.id, ds)] = new Date().toISOString();
-  med.stock = Math.max(0, round(med.stock - (Number(med.perDose) || 0)));
+  med.stock = Math.max(0, round(med.stock - doseAmount(med, ds)));
   save();
   render();
   toast(`${med.name} marked as taken`, 'Undo', () => undoDose(medId, ds));
@@ -141,7 +204,7 @@ function undoDose(medId, ds) {
   const med = state.meds.find((m) => m.id === medId);
   if (!med || !isTaken(med, ds)) return;
   delete state.log[logKey(med.id, ds)];
-  med.stock = round(med.stock + (Number(med.perDose) || 0));
+  med.stock = round(med.stock + doseAmount(med, ds));
   save();
   render();
 }
@@ -170,7 +233,14 @@ function emptyState() {
 
 function doseCard(med, ds, { missed = false } = {}) {
   const taken = state.log[logKey(med.id, ds)];
-  const amount = med.dose ? `${esc(med.dose)} · ` : '';
+  const parts = [];
+  if ((med.pattern || []).length > 1) parts.push(`<b>${esc(amountText(med, ds))}</b>`);
+  if (med.dose) parts.push(esc(med.dose));
+  if (med.schedule.type === 'dailyCycle' && !missed) {
+    const cs = cycleStatus(med, ds);
+    if (cs.phase === 'on') parts.push(`day ${cs.day} of ${cs.of}`);
+  }
+  const amount = parts.length ? parts.join(' · ') + ' · ' : '';
   if (taken) {
     const t = new Date(taken).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     return `<div class="card dose done">
@@ -202,6 +272,22 @@ function renderToday() {
       — runs out ${relDay(f.runOut)}</span></div>`;
   }
 
+  // Daily cycles that need a blood test before the next cycle
+  for (const m of meds) {
+    const sc = m.schedule;
+    if (sc.type !== 'dailyCycle' || !sc.needsTest) continue;
+    const cs = cycleStatus(m);
+    const test = esc(sc.testName || 'Blood test');
+    const btn = `<button class="primary block" style="margin-top:10px" data-act="startCycle" data-id="${m.id}">Results OK — start next cycle</button>`;
+    if (cs.phase === 'rest') {
+      html += `<div class="card alert-info"><strong>🩸 ${test} — ${esc(m.name)}</strong><br>
+        <span class="meta">Rest week until ${fmtDate(cs.restEnds)}. Do the ${test} now. If the results are OK, the next cycle can start ${relDay(cs.next)}.</span>${btn}</div>`;
+    } else if (cs.phase === 'waiting') {
+      html += `<div class="card alert-warn"><strong>⏸ ${esc(m.name)} is paused</strong><br>
+        <span class="meta">Waiting for the ${test} results (rest ended ${relDay(addDays(cs.since, -1))}). Start again only when the doctor says the results are OK.</span>${btn}</div>`;
+    }
+  }
+
   // Missed in the last 3 days (only since the app was tracking that medicine)
   let missed = '';
   for (const m of meds) {
@@ -223,6 +309,15 @@ function renderToday() {
   const rows = [];
   for (const m of meds) {
     if (m.schedule.type === 'daily') continue;
+    if (m.schedule.type === 'dailyCycle') {
+      const cs = cycleStatus(m);
+      if (cs.phase === 'rest' && !m.schedule.needsTest) {
+        rows.push({ ds: cs.next, text: `${esc(m.name)} <span class="pill">rest week</span><br><span class="meta">next cycle starts</span>`, sort: daysBetween(today, cs.next) });
+      } else if (cs.phase === 'notStarted') {
+        rows.push({ ds: cs.next, text: `${esc(m.name)}<br><span class="meta">first cycle starts</span>`, sort: daysBetween(today, cs.next) });
+      }
+      continue;
+    }
     const next = dueDates(m, addDays(today, 1), 1, 800)[0];
     if (!next) continue;
     const gap = daysBetween(today, next);
@@ -244,13 +339,24 @@ function renderToday() {
   return html;
 }
 
+function nextText(m) {
+  if (m.schedule.type === 'dailyCycle') {
+    const cs = cycleStatus(m);
+    if (cs.phase === 'on') return `Cycle day ${cs.day} of ${cs.of}`;
+    if (cs.phase === 'waiting') return `Paused — waiting for ${esc(m.schedule.testName || 'blood test')} results`;
+    if (cs.phase === 'rest') return m.schedule.needsTest ? `Rest week — ${esc(m.schedule.testName || 'blood test')} due` : `Rest week — next cycle ${relDay(cs.next)}`;
+  }
+  const n = dueDates(m, todayDs(), 2).filter((d) => !isTaken(m, d))[0];
+  return `Next: ${n ? relDay(n) : '—'}`;
+}
+
 function renderMeds() {
   if (!state.meds.length) return emptyState();
   return state.meds.map((m) => `
     <button class="list-item" data-act="edit" data-id="${m.id}">
       <div class="info"><div class="name"><strong>${esc(m.name)}</strong> ${m.dose ? `<span class="meta">· ${esc(m.dose)}</span>` : ''}</div>
       <div class="meta">${scheduleText(m)}</div>
-      <div class="meta">Next: ${(() => { const n = dueDates(m, todayDs(), 2).filter((d) => !isTaken(m, d))[0]; return n ? relDay(n) : '—'; })()}</div></div>
+      <div class="meta">${nextText(m)}</div></div>
       <span class="chev" aria-hidden="true">›</span>
     </button>`).join('') +
     `<button class="primary block" data-act="add">+ Add medicine</button>`;
@@ -434,16 +540,22 @@ let editingId = null;
 
 function syncFormType() {
   const type = medForm.type.value;
-  medForm.querySelector('.when-cycle').hidden = type !== 'cycle';
+  medForm.querySelector('.when-cycle').hidden = type !== 'cycle' && type !== 'dailyCycle';
+  medForm.querySelector('.when-test').hidden = type !== 'dailyCycle';
+  medForm.querySelector('.test-name').hidden = !medForm.elements.needsTest.checked;
   medForm.querySelector('.when-months').hidden = type !== 'months';
   medForm.time.closest('label').hidden = false;
   document.getElementById('startLabel').textContent =
-    type === 'daily' ? 'Start date' : type === 'cycle' ? 'Date of the first dose of a cycle' : 'Date of the last (or next) injection';
+    type === 'daily' ? 'Start date' : type === 'dailyCycle' ? 'First day of the current (or next) cycle'
+      : type === 'cycle' ? 'Date of the first dose of a cycle' : 'Date of the last (or next) injection';
   document.getElementById('startHint').textContent =
     type === 'cycle' ? 'Pick the first day of the “on” weeks. Doses repeat on that weekday.' :
-    type === 'months' ? 'Future injections are counted from this date.' : '';
+    type === 'months' ? 'Future injections are counted from this date.' :
+    type === 'dailyCycle' ? 'Day 1 of the “on” weeks. With alternating amounts, day 1 takes the first amount.' :
+    type === 'daily' ? 'With alternating amounts, this day takes the first amount.' : '';
 }
 medForm.addEventListener('change', (e) => {
+  if (e.target.name === 'needsTest') return syncFormType();
   if (e.target.name !== 'type') return;
   syncFormType();
   const unit = medForm.elements.unit;
@@ -465,8 +577,10 @@ function openMedForm(med) {
   f.onWeeks.value = s.onWeeks ?? 3;
   f.offWeeks.value = s.offWeeks ?? 1;
   f.months.value = s.months ?? 6;
-  f.start.value = s.start;
-  f.perDose.value = med?.perDose ?? 1;
+  f.start.value = s.type === 'dailyCycle' ? cycleStarts(s).at(-1) : s.start;
+  f.needsTest.checked = Boolean(s.needsTest);
+  f.testName.value = s.testName || 'CBC blood test';
+  f.perDose.value = med?.pattern?.length > 1 ? med.pattern.join(', ') : (med?.perDose ?? 1);
   f.unit.value = med?.unit ?? 'tablets';
   f.stock.value = med?.stock ?? 0;
   f.leadDays.value = med?.leadDays ?? 10;
@@ -480,6 +594,8 @@ medForm.addEventListener('submit', (e) => {
   const f = medForm.elements;
   const type = medForm.type.value;
   const num = (v, d) => (v === '' || isNaN(Number(v)) ? d : Number(v));
+  let amounts = f.perDose.value.split(/[,;\s]+/).filter(Boolean).map(Number).filter((n) => !isNaN(n) && n >= 0);
+  if (!amounts.length) amounts = [1];
   const data = {
     name: f.name.value.trim(),
     dose: f.dose.value.trim(),
@@ -490,14 +606,24 @@ medForm.addEventListener('submit', (e) => {
       onWeeks: Math.max(1, num(f.onWeeks.value, 3)),
       offWeeks: Math.max(0, num(f.offWeeks.value, 1)),
       months: Math.max(1, num(f.months.value, 6)),
+      needsTest: type === 'dailyCycle' && f.needsTest.checked,
+      testName: f.testName.value.trim() || 'CBC blood test',
     },
-    perDose: Math.max(0, num(f.perDose.value, 1)),
+    perDose: amounts[0],
+    pattern: amounts.length > 1 ? amounts : [],
     unit: f.unit.value.trim() || 'units',
     stock: Math.max(0, num(f.stock.value, 0)),
     leadDays: Math.max(0, num(f.leadDays.value, 10)),
     notes: f.notes.value.trim(),
   };
   if (!data.name) return;
+  if (type === 'dailyCycle') {
+    // Keep earlier cycles (for history); the date in the form is the current cycle.
+    const old = editingId ? state.meds.find((m) => m.id === editingId).schedule : null;
+    const prev = old?.type === 'dailyCycle' ? cycleStarts(old) : [];
+    data.schedule.cycleStarts = prev.filter((c) => c < data.schedule.start).concat(data.schedule.start);
+    data.schedule.start = data.schedule.cycleStarts[0];
+  }
   if (editingId) {
     Object.assign(state.meds.find((m) => m.id === editingId), data);
   } else {
@@ -545,6 +671,34 @@ qtyForm.addEventListener('submit', (e) => {
 });
 document.getElementById('cancelQty').onclick = () => qtyDialog.close();
 
+// ---------- start next cycle (after blood test) ----------
+const cycleDialog = document.getElementById('cycleDialog');
+const cycleForm = document.getElementById('cycleForm');
+let cycleMedId = null;
+function openStartCycle(med) {
+  cycleMedId = med.id;
+  const cs = cycleStatus(med);
+  document.getElementById('cycleTitle').textContent = `Start next cycle: ${med.name}`;
+  cycleForm.date.value = todayDs();
+  cycleForm.date.min = addDays(cs.start || med.schedule.start, 1);
+  cycleDialog.showModal();
+}
+cycleForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const med = state.meds.find((m) => m.id === cycleMedId);
+  const ds = cycleForm.date.value;
+  if (!med || !ds) return;
+  const before = [...cycleStarts(med.schedule)];
+  med.schedule.cycleStarts = before.filter((c) => c < ds).concat(ds);
+  save();
+  cycleDialog.close();
+  render();
+  toast(`New cycle of ${med.name} starts ${relDay(ds)}`, 'Undo', () => {
+    med.schedule.cycleStarts = before; save(); render();
+  });
+});
+document.getElementById('cancelCycle').onclick = () => cycleDialog.close();
+
 // ---------- calendar export (.ics) ----------
 function icsEscape(s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n'); }
 function icsFold(line) {
@@ -583,8 +737,45 @@ function buildIcs() {
     const label = `💊 ${m.name}${m.dose ? ` (${m.dose})` : ''}`;
     const desc = [m.notes, 'Mark it as taken in the My Medicines app.'].filter(Boolean).join('\n');
     const now = alarm('PT0M', label);
+    const pat = (m.pattern || []).length > 1 ? m.pattern : null;
+    const labelFor = (ds) => pat ? `💊 ${m.name}: ${amountText(m, ds)}${m.dose ? ` (${m.dose})` : ''}` : label;
     if (s.type === 'daily') {
-      event({ uidPart: `${m.id}-daily`, start: s.start, time: m.time, rrule: 'FREQ=DAILY', summary: label, desc, alarms: [now] });
+      // Alternating amounts: one series per position, repeating every N days.
+      const n = pat ? pat.length : 1;
+      for (let i = 0; i < n; i++) {
+        const st = addDays(s.start, i);
+        event({ uidPart: `${m.id}-daily-${i}`, start: st, time: m.time, rrule: `FREQ=DAILY;INTERVAL=${n}`,
+          summary: labelFor(st), desc, alarms: [alarm('PT0M', labelFor(st))] });
+      }
+    } else if (s.type === 'dailyCycle') {
+      const onDays = s.onWeeks * 7;
+      const cs = cycleStatus(m);
+      if (s.needsTest) {
+        // Only the current cycle: the next one starts after the blood test.
+        const st = cycleStarts(s).at(-1);
+        if (cs.phase !== 'waiting') {
+          const n = pat ? pat.length : 1;
+          for (let i = 0; i < n; i++) {
+            const d0 = addDays(st, i);
+            event({ uidPart: `${m.id}-c${st}-${i}`, start: d0, time: m.time,
+              rrule: `FREQ=DAILY;INTERVAL=${n};COUNT=${Math.ceil((onDays - i) / n)}`,
+              summary: labelFor(d0), desc, alarms: [alarm('PT0M', labelFor(d0))] });
+          }
+          const testDay = addDays(st, onDays);
+          event({ uidPart: `${m.id}-test-${st}`, start: testDay, allDay: true,
+            summary: `🩸 ${s.testName || 'Blood test'} (${m.name})`,
+            desc: 'Rest week. Start the next cycle only if the results are OK — then tap “Results OK” in the app and download the calendar again.',
+            alarms: [alarm('PT9H', `${s.testName || 'Blood test'} this week`)] });
+        }
+      } else {
+        // Repeating cycles: one series per "on" day, repeating every cycle.
+        const st = cycleStarts(s).at(-1);
+        for (let k = 0; k < onDays; k++) {
+          const d0 = addDays(st, k);
+          event({ uidPart: `${m.id}-d${k}`, start: d0, time: m.time, rrule: `FREQ=DAILY;INTERVAL=${cycleLen(s)}`,
+            summary: labelFor(d0), desc, alarms: [alarm('PT0M', labelFor(d0))] });
+        }
+      }
     } else if (s.type === 'cycle') {
       // One weekly series per "on" week, each repeating every (on + off) weeks.
       const cycle = s.onWeeks + s.offWeeks;
@@ -679,6 +870,7 @@ view.addEventListener('click', (e) => {
       cleanDiary(todayDs()); save(); return render();
     }
     case 'report': return openReport();
+    case 'startCycle': return openStartCycle(med);
     case 'export': return exportBackup();
     case 'import': return importBackup();
   }

@@ -46,6 +46,7 @@
       <fieldset>
         <legend>How often?</legend>
         <label class="choice"><input type="radio" name="type" value="daily" checked> Every day</label>
+        <label class="choice"><input type="radio" name="type" value="dailyCycle"> Every day, in cycles (e.g. 3 weeks on, 1 week rest)</label>
         <label class="choice"><input type="radio" name="type" value="cycle"> Once a week, in cycles (e.g. 3 weeks on, 1 week off)</label>
         <label class="choice"><input type="radio" name="type" value="months"> Every few months (e.g. injection every 6 months)</label>
       </fieldset>
@@ -56,6 +57,12 @@
         </label>
         <label>Weeks off
           <input name="offWeeks" type="number" min="0" max="12" value="1">
+        </label>
+      </div>
+      <div class="when-test">
+        <label class="choice"><input type="checkbox" name="needsTest"> Blood test needed before each new cycle (start again only if results are OK)</label>
+        <label class="test-name">Which test?
+          <input name="testName" value="CBC blood test" autocomplete="off">
         </label>
       </div>
       <div class="when-months">
@@ -71,13 +78,14 @@
 
       <h3>Stock</h3>
       <div class="row">
-        <label>Used per dose
-          <input name="perDose" type="number" min="0" step="any" value="1">
+        <label>Amount per dose
+          <input name="perDose" value="1" inputmode="decimal" autocomplete="off">
         </label>
         <label>Unit
           <input name="unit" placeholder="tablets" value="tablets" autocomplete="off">
         </label>
       </div>
+      <p class="hint">Different amounts on alternate days? Write them in order, e.g. <b>1, 2</b> means 1 one day, 2 the next, then 1 again.</p>
       <div class="row">
         <label>On hand now
           <input name="stock" type="number" min="0" step="any" value="0">
@@ -111,6 +119,21 @@
         <span class="spacer"></span>
         <button type="button" class="ghost" id="cancelQty">Cancel</button>
         <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="cycleDialog">
+    <form id="cycleForm" method="dialog">
+      <h2 id="cycleTitle">Start next cycle</h2>
+      <p class="hint">Only start when the blood test results are OK and the doctor agrees.</p>
+      <label>First day of the new cycle
+        <input name="date" type="date" required>
+      </label>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="ghost" id="cancelCycle">Cancel</button>
+        <button type="submit" class="primary">Start cycle</button>
       </div>
     </form>
   </dialog>

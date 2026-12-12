@@ -3,7 +3,9 @@
 A small web app for Android (works on any phone) to:
 
 - see what to take **today**, tap **Take**, and see anything **missed** in the last 3 days
-- handle **daily**, **weekly in cycles** (e.g. 3 weeks on, 1 off) and **every N months** (injections)
+- handle **daily**, **daily in cycles** (e.g. 3 weeks on, 1 week rest), **weekly in cycles** and **every N months** (injections)
+- **alternating amounts**: e.g. `1, 2` = 1 tablet one day, 2 the next, and so on
+- **blood test before each new cycle**: in the rest week the app reminds her to do the test (e.g. CBC); the medicine stays paused until she taps **Results OK — start next cycle**
 - track **stock**: taking a dose subtracts it; "Order arrived" adds to it
 - show **when stock runs out** and the **order-by date** (run-out minus "order ahead" days)
 - create **Google Calendar reminders** (a `.ics` file) so her phone alerts her even when the app is closed

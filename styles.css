@@ -228,3 +228,5 @@ label.choice input { width: 22px; height: 22px; min-height: 0; margin: 2px 0 0; 
 .chip { min-height: 40px; padding: 6px 14px; border-radius: 999px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font-weight: 500; font-size: 16px; }
 .chip.on { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
 .tabs button { font-size: 12px; }
+
+.card.alert-info { background: var(--brand-soft); border-color: transparent; }
